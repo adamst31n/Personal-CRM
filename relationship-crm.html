@@ -2249,7 +2249,8 @@
       currentView: 'dashboard',
       selectedContactId: null,
       linkedinData: [], // Reference database from LinkedIn CSV
-      enrichmentConflicts: [] // Tracks contacts with data conflicts
+      enrichmentConflicts: [], // Tracks contacts with data conflicts
+      caughtUpThrough: null // YYYY-MM-DD of the last finished catch-up sweep, or null. Top-level field on users/{uid}.
     };
 
     /* ===== UTILITY FUNCTIONS ===== */
@@ -2492,7 +2493,8 @@
         AppState.interactions = [];
         AppState.linkedinData = [];
         AppState.enrichmentConflicts = [];
-        
+        AppState.caughtUpThrough = null;
+
         showToast('Signed out successfully', 'success');
         renderCurrentView();
       } catch (error) {
@@ -2556,6 +2558,7 @@
           savedAt: new Date().toISOString(),
           contacts: AppState.contacts,
           interactions: AppState.interactions,
+          caughtUpThrough: AppState.caughtUpThrough,
           contactCount: AppState.contacts.length,
           interactionCount: AppState.interactions.length
         }));
@@ -2602,6 +2605,7 @@
           AppState.interactions = data.interactions || [];
           AppState.linkedinData = data.linkedinData || [];
           AppState.enrichmentConflicts = data.enrichmentConflicts || [];
+          AppState.caughtUpThrough = normalizeCaughtUpThrough(data.caughtUpThrough);
         }
 
         // Mark load complete regardless of whether the doc exists (new user is valid).
@@ -2676,6 +2680,9 @@
             interactions: AppState.interactions,
             linkedinData: AppState.linkedinData,
             enrichmentConflicts: AppState.enrichmentConflicts,
+            // setDoc replaces the whole document, so this must be written on every save.
+            // Left out entirely (not null) when never set, matching "string or absent".
+            ...(AppState.caughtUpThrough ? { caughtUpThrough: AppState.caughtUpThrough } : {}),
             version: '1.0',
             lastUpdated: new Date().toISOString()
           });
@@ -2745,6 +2752,7 @@
           AppState.interactions = incomingInteractions;
           AppState.linkedinData = data.linkedinData || [];
           AppState.enrichmentConflicts = data.enrichmentConflicts || [];
+          AppState.caughtUpThrough = normalizeCaughtUpThrough(data.caughtUpThrough);
 
           // If the initial getDoc failed, a snapshot confirmed by the server is just as
           // good a read of the real document, so it counts as the initial load.
@@ -3431,6 +3439,7 @@
           </div>
 
           <div class="content-container">
+          ${renderCaughtUpBar()}
           <div class="dashboard-new-grid">
             <!-- Priority Contacts -->
             <div class="card card-priority" style="margin-bottom: 0; ${priorityContacts.length > 0 ? 'border-left: 5px solid var(--color-danger); background: linear-gradient(to right, rgba(239, 68, 68, 0.063), transparent 70%);' : 'opacity: 0.6;'}">
@@ -5049,6 +5058,81 @@
       renderCurrentView();
     }
 
+    /* ===== CATCH-UP CHECKPOINT ===== */
+    // One date: "my sweep of texts, calls and calendar is done through this day".
+    // Stored as top-level field caughtUpThrough (YYYY-MM-DD) on users/{uid}.
+    // Logging an interaction never changes it. Only the buttons below do.
+
+    const CAUGHT_UP_SWEEP_HINT = 'Sweep texts → calls → calendar';
+    const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+    // Returns the value if it is a valid YYYY-MM-DD string, otherwise null.
+    function normalizeCaughtUpThrough(value) {
+      if (typeof value !== 'string' || !DATE_KEY_PATTERN.test(value)) return null;
+      return parseLocalDate(value) ? value : null;
+    }
+
+    // "Nov 20" (adds the year when it is not the current year)
+    function formatCheckpointDate(dateStr) {
+      const d = parseLocalDate(dateStr);
+      if (!d) return '';
+      const options = { month: 'short', day: 'numeric' };
+      if (d.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
+      return d.toLocaleDateString('en-US', options);
+    }
+
+    function setCaughtUpThrough(dateStr, toastMessage) {
+      // Same condition as saveState's first guard: do not pretend to save when saves are blocked.
+      if (!_initialLoadComplete) {
+        showToast('Changes are NOT being saved. Reload the page.', 'error');
+        return;
+      }
+      const value = normalizeCaughtUpThrough(dateStr);
+      if (!value) return;
+      AppState.caughtUpThrough = value;
+      saveState();
+      showToast(toastMessage);
+      renderCurrentView();
+    }
+
+    function markCaughtUp() {
+      setCaughtUpThrough(getLocalDateString(), 'Caught up through today');
+    }
+
+    function setCaughtUpDate(value) {
+      if (!value) return;
+      if (value > getLocalDateString()) {
+        showToast('Pick today or an earlier date', 'error');
+        renderCurrentView();
+        return;
+      }
+      setCaughtUpThrough(value, `Caught up through ${formatCheckpointDate(value)}`);
+    }
+
+    function renderCaughtUpBar() {
+      const through = AppState.caughtUpThrough;
+      const today = getLocalDateString();
+      const headline = through
+        ? `Caught up through ${escapeHtml(formatCheckpointDate(through))} · ${escapeHtml(formatRelativeDate(through))}`
+        : 'Not caught up yet';
+      return `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; padding: 0.625rem var(--spacing-md); margin-bottom: var(--spacing-md); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--border-radius);">
+          <div style="min-width: 0;">
+            <div style="font-weight: 600; font-size: 0.9375rem;">${headline}</div>
+            <div class="text-muted" style="font-size: 0.75rem;">${CAUGHT_UP_SWEEP_HINT}</div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0;">
+            <label class="quick-log-chip quick-log-pick-date" title="Set the checkpoint to an earlier date">
+              <span>Set date</span>
+              <input type="date" aria-label="Set caught-up date" max="${today}" value="${through ? escapeHtml(through) : ''}"
+                onchange="setCaughtUpDate(this.value)" onclick="try { this.showPicker(); } catch (e) {}">
+            </label>
+            <button type="button" class="btn btn-small" onclick="markCaughtUp()" style="font-size: 0.875rem; padding: 0.375rem 0.75rem; min-height: 36px;">Mark caught up</button>
+          </div>
+        </div>
+      `;
+    }
+
     /* ===== QUICK LOG ===== */
 
     const QUICK_LOG_MAX_RESULTS = 6;
@@ -5098,9 +5182,12 @@
           <button type="button" class="modal-close" onclick="closeQuickLog()" aria-label="Close">×</button>
         </div>
 
+        <div class="text-muted" style="font-size: 0.75rem; margin-bottom: var(--spacing-sm, 0.5rem);">${AppState.caughtUpThrough ? `Caught up through ${escapeHtml(formatCheckpointDate(AppState.caughtUpThrough))}` : 'Not caught up yet'}</div>
+
         <div class="form-group">
           <label class="form-label" for="ql-search">People</label>
           <div id="ql-chips" class="filter-chips" style="margin-bottom: 0.5rem;"></div>
+          <div id="ql-dupes"></div>
           <input type="text" id="ql-search" class="form-input" placeholder="Search by name..." autocomplete="off" autocapitalize="off"
             oninput="updateQuickLogResults()" onkeydown="handleQuickLogSearchKey(event)">
           <div id="ql-results" class="quick-log-people-results"></div>
@@ -5125,7 +5212,7 @@
 
         <div class="form-group">
           <label class="form-label" for="ql-note">Note (optional)</label>
-          <textarea id="ql-note" class="form-textarea" rows="2" style="min-height: 4.5rem;" placeholder="Add a note..."></textarea>
+          <textarea id="ql-note" class="form-textarea" rows="2" style="min-height: 4.5rem;" placeholder="Anything to remember for next time?"></textarea>
         </div>
 
         <div class="quick-log-actions-desktop">
@@ -5178,6 +5265,8 @@
             style="background: none; border: none; color: inherit; cursor: pointer; font-size: 1.125rem; line-height: 1; padding: 0 0 0 0.5rem;">×</button></span>`;
       }).join('');
 
+      document.getElementById('ql-dupes').innerHTML = renderQuickLogDuplicateNotes();
+
       const typeRow = document.getElementById('ql-types');
       const typeRowScroll = typeRow.scrollLeft;
       typeRow.innerHTML = INTERACTION_TYPES.map(({ type, icon }) => `
@@ -5209,6 +5298,48 @@
       document.querySelectorAll('#quick-log .quick-log-save-btn').forEach(btn => { btn.disabled = !canSave; });
 
       renderQuickLogResults();
+    }
+
+    // Interactions of the same type on the same date that include this person (primary or tagged).
+    function findSameTypeSameDateInteractions(contactId, type, date) {
+      return AppState.interactions.filter(i =>
+        i.type === type && i.date === date &&
+        (i.contactId === contactId || (i.taggedContacts || []).includes(contactId)));
+    }
+
+    // Inline, non-blocking notes. Save still works. Redrawn whenever people, type or date change.
+    function renderQuickLogDuplicateNotes() {
+      const st = quickLogState;
+      if (!st) return '';
+      const date = getQuickLogDateString();
+      if (!date) return '';
+      const showName = st.people.length > 1;
+      return st.people.map(id => {
+        const person = getContact(id);
+        if (!person) return '';
+        return findSameTypeSameDateInteractions(id, st.type, date).map(i => {
+          const others = [i.contactId, ...(i.taggedContacts || [])]
+            .filter(otherId => otherId !== id)
+            .map(otherId => getContact(otherId))
+            .filter(Boolean)
+            .map(c => getFullName(c));
+          const withText = others.length > 0 ? ` (with ${others.map(escapeHtml).join(', ')})` : '';
+          const prefix = showName ? `${escapeHtml(getFullName(person))}: ` : '';
+          return `<div class="text-small" style="color: var(--color-warning, #B45309); margin: 0 0 0.375rem;">${prefix}Already logged: ${escapeHtml(i.type)} on ${escapeHtml(formatCheckpointDate(i.date))}${withText}</div>`;
+        }).join('');
+      }).join('');
+    }
+
+    // IDs of everyone with any interaction dated today (primary or tagged).
+    function getContactIdsLoggedToday() {
+      const today = getLocalDateString();
+      const ids = new Set();
+      AppState.interactions.forEach(i => {
+        if (i.date !== today) return;
+        ids.add(i.contactId);
+        (i.taggedContacts || []).forEach(t => ids.add(t));
+      });
+      return ids;
     }
 
     // Matches first name, last name or full name (case-insensitive "contains").
@@ -5259,10 +5390,11 @@
       } else if (st.results.length === 0) {
         box.innerHTML = '<p class="text-muted text-small" style="margin: 0.25rem 0;">No match</p>';
       } else {
+        const loggedToday = showingRecents ? getContactIdsLoggedToday() : null;
         box.innerHTML = (showingRecents ? '<div class="text-muted text-small" style="font-weight: 600; margin-top: 0.25rem;">Recent</div>' : '') +
           st.results.map((c, idx) => `
           <button type="button" class="quick-log-result ${idx === st.highlight ? 'highlight' : ''}"
-            onclick="addQuickLogPerson('${safeId(c.id)}')">${escapeHtml(getFullName(c))}</button>
+            onclick="addQuickLogPerson('${safeId(c.id)}')">${escapeHtml(getFullName(c))}${loggedToday && loggedToday.has(c.id) ? ' <span class="text-muted" style="font-size: 0.75rem;">✓ today</span>' : ''}</button>
         `).join('');
       }
     }
@@ -5418,6 +5550,7 @@
           exportedAt: new Date().toISOString(),
           contacts: AppState.contacts,
           interactions: AppState.interactions,
+          caughtUpThrough: AppState.caughtUpThrough,
           totalContacts: AppState.contacts.length,
           totalInteractions: AppState.interactions.length
         };
@@ -6429,6 +6562,7 @@
           exportedAt: new Date().toISOString(),
           contacts: AppState.contacts,
           interactions: AppState.interactions,
+          caughtUpThrough: AppState.caughtUpThrough,
           totalContacts: AppState.contacts.length,
           totalInteractions: AppState.interactions.length,
           autoBackup: true
