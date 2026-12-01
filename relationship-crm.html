@@ -2907,10 +2907,51 @@
       renderCurrentView();
     }
 
+    // Works out what deleting a contact does to interactions, without changing anything.
+    // Solo = they are primary and nobody else who still exists is in it (deleted).
+    // Group = they are primary and someone else remains (kept; first remaining tagged contact becomes primary).
+    // Tagged = they are only tagged on someone else's interaction (just removed from the tags).
+    function planContactDeletion(id) {
+      const exists = (cid) => cid !== id && AppState.contacts.some(c => c.id === cid);
+      const plan = { soloIds: [], promotions: {}, taggedIds: [], affectedContactIds: new Set() };
+      AppState.interactions.forEach(i => {
+        const tagged = i.taggedContacts || [];
+        if (i.contactId === id) {
+          const remaining = tagged.filter(exists);
+          if (remaining.length === 0) {
+            plan.soloIds.push(i.id);
+          } else {
+            plan.promotions[i.id] = remaining[0];
+            remaining.forEach(cid => plan.affectedContactIds.add(cid));
+          }
+        } else if (tagged.includes(id)) {
+          plan.taggedIds.push(i.id);
+          [i.contactId, ...tagged].filter(exists).forEach(cid => plan.affectedContactIds.add(cid));
+        }
+      });
+      return plan;
+    }
+
     function deleteContact(id) {
-      // Also delete all interactions for this contact
-      AppState.interactions = AppState.interactions.filter(i => i.contactId !== id);
+      const plan = planContactDeletion(id);
+
+      AppState.interactions = AppState.interactions
+        .filter(i => !plan.soloIds.includes(i.id))
+        .map(i => {
+          const tagged = i.taggedContacts || [];
+          if (plan.promotions[i.id]) {
+            const promoted = plan.promotions[i.id];
+            return { ...i, contactId: promoted, taggedContacts: tagged.filter(t => t !== id && t !== promoted) };
+          }
+          if (i.contactId !== id && tagged.includes(id)) {
+            return { ...i, taggedContacts: tagged.filter(t => t !== id) };
+          }
+          return i;
+        });
       AppState.contacts = AppState.contacts.filter(c => c.id !== id);
+
+      // Recalculate lastContactedAt for everyone whose interactions changed (single save below).
+      plan.affectedContactIds.forEach(cid => updateContactLastInteraction(cid, true));
       saveState();
       return true;
     }
@@ -4360,7 +4401,13 @@
 
     function deleteContactWithConfirm(contactId) {
       const contact = getContact(contactId);
-      if (confirm(`Delete ${getFullName(contact)} and all interactions? This cannot be undone.`)) {
+      const plan = planContactDeletion(contactId);
+      const soloCount = plan.soloIds.length;
+      const groupCount = Object.keys(plan.promotions).length;
+      const details = [];
+      if (soloCount > 0) details.push(`Their ${soloCount} solo interaction${soloCount === 1 ? '' : 's'} will be deleted.`);
+      if (groupCount > 0) details.push(`${groupCount} group interaction${groupCount === 1 ? '' : 's'} will be kept for the other people in ${groupCount === 1 ? 'it' : 'them'}.`);
+      if (confirm(`Delete ${getFullName(contact)}? ${details.join(' ')}${details.length ? ' ' : ''}This cannot be undone.`)) {
         deleteContact(contactId);
         showToast('Contact deleted');
         navigateTo('contacts');
