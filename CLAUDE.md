@@ -33,6 +33,7 @@ These exist because empty overwrites have happened before.
 - Every href built from data goes through safeUrl.
 - Every id interpolated into an inline onclick goes through safeId.
 - Status thresholds and colors: use constants, not new literals.
+- Every function called from an inline handler (onclick, onchange, etc.) must be exported to window; the module script is not global. Check this before reporting a change done.
 
 ## Verify a change
 - Load locally, sign in, open Dashboard, Contacts, one contact, Activity, Settings. Console must be error-free.
